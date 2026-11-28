@@ -5,7 +5,8 @@ export type EntryRow = {
   status: string
   pending: boolean
   abnormal: boolean
-  [field: string]: string | number | boolean
+  // 领域扩展字段（关联展演ID、方案日期、采访纪要、领用回执、收录历史等）结构因模块而异
+  [field: string]: any
 }
 
 export type ModuleMeta = {
@@ -30,6 +31,7 @@ export type PageResult = {
 export type ActionResult = {
   ok: boolean
   message: string
+  entry?: EntryRow | null
 }
 
 export type OverviewResult = {

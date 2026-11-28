@@ -29,3 +29,5 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 动作随附表单值：如展演调整方案的新举办日期、宣传报道登记纪要的纪要内容等
+    values: dict[str, Any] = Field(default_factory=dict)

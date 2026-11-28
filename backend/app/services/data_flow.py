@@ -144,14 +144,29 @@ def flow_exhibition_to_media_coverage(entry: dict[str, Any]) -> dict[str, Any]:
     """Flow 3: 展演审批通过后，自动创建宣传报道草稿。
 
     当展演状态变为「已批准」时：
-    - 自动在宣传报道模块创建草稿记录
-    - 关联展演名称和参展项目
+    - 自动在宣传报道模块创建草稿记录，绑定本次已审批的方案（展演ID+举办日期）
+    - 同一展演同一方案日期只保留一份草稿，重复审批不重复建稿
+    - 若方案调整时指定了新稿经手人，新草稿由其领用
     """
     media_rows = store.rows("media_coverage")
-    new_id = max((int(r.get("id", 0)) for r in media_rows), default=0) + 1
     exhibition_name = entry.get("展演名称", "")
     exhibition_project = entry.get("参展项目", "")
+    exhibition_id = entry.get("id")
+    plan_date = entry.get("举办日期")
 
+    # 同一展演的同一方案日期已有草稿时不再重复创建
+    if exhibition_id is not None:
+        for row in media_rows:
+            if row.get("关联展演ID") == exhibition_id and row.get("方案日期") == plan_date:
+                return {
+                    "ok": True,
+                    "message": f"展演审批联动：现行方案已有报道草稿（ID={row.get('id')}），不再重复创建",
+                    "affected_entity": "media_coverage",
+                    "affected_ids": [int(row.get("id", 0))],
+                }
+
+    new_id = max((int(r.get("id", 0)) for r in media_rows), default=0) + 1
+    handler = str(entry.get("宣传稿经手人") or "").strip() or "待指定"
     new_media = {
         "id": new_id,
         "status": "草稿",
@@ -165,16 +180,61 @@ def flow_exhibition_to_media_coverage(entry: dict[str, Any]) -> dict[str, Any]:
         "社会反响": "待采集",
         "存档链接": "",
         "备注说明": f"由展演「{exhibition_project}」审批通过自动生成",
+        "关联展演ID": exhibition_id,
+        "方案日期": plan_date,
+        "经手人": handler,
+        "领用回执": {"状态": "未领用", "经手人": "", "对应方案日期": ""},
+        "采访纪要": None,
+        "收录历史": [],
+        "交接记录": [],
         "_triggered_by": "exhibition",
-        "_triggered_by_id": entry.get("id"),
+        "_triggered_by_id": exhibition_id,
     }
     media_rows.append(new_media)
 
     return {
         "ok": True,
-        "message": f"展演审批联动：已创建宣传报道草稿（ID={new_id}）",
+        "message": f"展演审批联动：已创建宣传报道草稿（ID={new_id}，方案日期 {plan_date}）",
         "affected_entity": "media_coverage",
         "affected_ids": [new_id],
+    }
+
+
+def flow_exhibition_adjust_to_media(entry: dict[str, Any]) -> dict[str, Any]:
+    """Flow 7: 展演调整方案退回待审批后，联动宣传报道旧稿的领用回执。
+
+    当展演状态由「已批准」回退为「待审批」时：
+    - 若负责人调整方案时指定了新的宣传稿经手人，旧稿领用回执作废，
+      后续需办理改期稿交接，由新经手人接收采访纪要
+    - 未指定新经手人时视为仍由原编辑续编，回执保持有效
+    """
+    media_rows = store.rows("media_coverage")
+    exhibition_id = entry.get("id")
+    new_handler = str(entry.get("宣传稿经手人") or "").strip()
+    affected: list[int] = []
+
+    if new_handler:
+        for row in media_rows:
+            if row.get("关联展演ID") != exhibition_id:
+                continue
+            receipt = row.get("领用回执") or {}
+            if receipt.get("状态") == "有效" and receipt.get("经手人") != new_handler:
+                receipt["状态"] = "已失效"
+                receipt["作废原因"] = f"展演方案调整，改由{new_handler}接手"
+                row["领用回执"] = receipt
+                affected.append(int(row.get("id", 0)))
+
+    if not new_handler:
+        message = "展演调整联动：未指定新稿经手人，旧稿回执保持有效（原编辑续编）"
+    elif affected:
+        message = f"展演调整联动：已作废 {len(affected)} 份旧稿领用回执，待交接给{new_handler}"
+    else:
+        message = "展演调整联动：无待作废的旧稿领用回执"
+    return {
+        "ok": True,
+        "message": message,
+        "affected_entity": "media_coverage",
+        "affected_ids": affected,
     }
 
 
@@ -286,8 +346,16 @@ data_flow_service.register(
 data_flow_service.register(
     "exhibition-to-media",
     "exhibition", "审批展演",
-    "展演审批通过后自动创建宣传报道草稿",
+    "展演审批通过后自动创建宣传报道草稿（绑定本次已审批方案）",
     flow_exhibition_to_media_coverage,
+)
+
+# Flow 7: 展演调整方案 → 宣传报道旧稿回执
+data_flow_service.register(
+    "exhibition-adjust-media",
+    "exhibition", "调整方案",
+    "展演调整方案退回待审批后联动宣传报道旧稿领用回执: 指定新稿经手人则旧回执作废待交接, 未指定则原编辑续编",
+    flow_exhibition_adjust_to_media,
 )
 
 # Flow 4: 技艺建档 → 数字化采集

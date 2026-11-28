@@ -13,7 +13,6 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
-from app.services.base import BaseModuleService
 from app.services.data_flow import data_flow_service
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
@@ -24,6 +23,24 @@ def require_service(module: str):
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
+
+
+# ── 跨模块数据流专用端点 ────────────────────────────────────────
+# 固定路径必须放在 /{module} 动态路由之前，否则会被模块路由抢先匹配。
+
+@router.get("/data-flows")
+def list_data_flows() -> list[dict[str, Any]]:
+    """列出所有已注册的跨模块数据流。"""
+    return data_flow_service.list_flows()
+
+
+@router.post("/data-flows/{flow_id}/execute")
+def execute_data_flow(flow_id: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """手动执行一条数据流（用于测试和调试）。"""
+    result = data_flow_service.execute_flow(flow_id, entry)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("message", "执行失败"))
+    return result
 
 
 @router.get("/{module}", response_model=PageResult[dict])
@@ -99,39 +116,11 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
-
-    # 检查并返回触发的跨模块数据流结果
-    cross_flow_results: list[dict[str, Any]] = []
-    hooks = BaseModuleService.get_cross_hooks(module, payload.action.strip())
-    if entry is not None and hooks:
-        for hook in hooks:
-            try:
-                result = hook(entry)
-                if isinstance(result, dict):
-                    cross_flow_results.append(result)
-            except Exception:
-                pass
+    # 跨模块数据流钩子在服务层执行一次，这里直接取回联动结果
+    entry, message, cross_flow_results = service.run_action_with_flows(
+        entry_id, payload.action.strip(), payload.values)
 
     result = ActionResult(ok=entry is not None, message=message, entry=entry)
-    if cross_flow_results:
-        result.entry = result.entry or {}
-        result.entry["_cross_flows"] = cross_flow_results
-    return result
-
-
-# ── 跨模块数据流专用端点 ────────────────────────────────────────
-
-@router.get("/data-flows")
-def list_data_flows() -> list[dict[str, Any]]:
-    """列出所有已注册的跨模块数据流。"""
-    return data_flow_service.list_flows()
-
-
-@router.post("/data-flows/{flow_id}/execute")
-def execute_data_flow(flow_id: str, entry: dict[str, Any]) -> dict[str, Any]:
-    """手动执行一条数据流（用于测试和调试）。"""
-    result = data_flow_service.execute_flow(flow_id, entry)
-    if not result.get("ok"):
-        raise HTTPException(status_code=400, detail=result.get("message", "执行失败"))
+    if entry is not None and cross_flow_results:
+        result.entry = {**entry, "_cross_flows": cross_flow_results}
     return result

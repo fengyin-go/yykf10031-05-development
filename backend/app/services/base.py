@@ -88,14 +88,27 @@ class BaseModuleService:
         rows.append(entry)
         return entry, []
 
-    def run_action(self, entry_id: int, action: str) -> tuple[dict[str, Any] | None, str]:
-        """执行动作，完成后自动触发已注册的跨模块数据流钩子。"""
+    def run_action(
+        self, entry_id: int, action: str, values: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        """执行动作并返回 (记录, 消息)；跨模块联动结果由 run_action_with_flows 提供。"""
+        entry, message, _ = self.run_action_with_flows(entry_id, action, values)
+        return entry, message
+
+    def run_action_with_flows(
+        self, entry_id: int, action: str, values: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]]]:
+        """执行动作，完成后自动触发已注册的跨模块数据流钩子。
+
+        返回 (记录, 消息, 联动结果列表)。钩子只在这里执行一次，
+        路由层直接复用返回值，不再重复触发。
+        """
         entry = store.find(self.MODULE, entry_id)
         if entry is None:
-            return None, f"{self.ENTITY} {entry_id} 不存在或已归档"
+            return None, f"{self.ENTITY} {entry_id} 不存在或已归档", []
         target = self.ACTION_RULES.get(action)
         if target is None:
-            return None, f"动作「{action}」不属于{self.MODULE}可执行范围"
+            return None, f"动作「{action}」不属于{self.MODULE}可执行范围", []
         old_status = entry["status"]
         entry["status"] = target
         entry["pending"] = target != self.STATUS_ORDER[-1]
@@ -103,15 +116,18 @@ class BaseModuleService:
 
         # ---- 跨模块数据流触发 ----
         # 只有状态真正变更时才触发钩子，避免重复触发
+        flow_results: list[dict[str, Any]] = []
         if old_status != target:
             hooks = self.get_cross_hooks(self.MODULE, action)
             for handler in hooks:
                 try:
-                    handler(entry)
+                    result = handler(entry)
+                    if isinstance(result, dict):
+                        flow_results.append(result)
                 except Exception:
                     pass  # 跨模块钩子异常不应阻断主流程
 
-        return entry, f"{self.ENTITY}已{action}"
+        return entry, f"{self.ENTITY}已{action}", flow_results
 
     def domain_snapshot(self) -> dict[str, Any]:
         """返回本模块的状态统计与业务对象，供其他模块读取。"""

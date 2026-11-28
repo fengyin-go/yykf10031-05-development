@@ -1,4 +1,4 @@
-"""测试跨模块数据流编排服务：验证六条数据流在真实场景下的业务联动。"""
+"""测试跨模块数据流编排服务：验证七条数据流在真实场景下的业务联动。"""
 from __future__ import annotations
 
 import sys
@@ -23,19 +23,20 @@ from app.store import store
 class TestDataFlowService:
     """测试 DataFlowService 注册和执行。"""
 
-    def test_all_six_flows_registered(self):
-        """验证六条数据流全部注册。"""
+    def test_all_flows_registered(self):
+        """验证七条数据流全部注册。"""
         flows = data_flow_service.list_flows()
         flow_ids = {f["flow_id"] for f in flows}
         expected = {
             "eval-to-inheritor",
             "teaching-to-young",
             "exhibition-to-media",
+            "exhibition-adjust-media",
             "skill-to-digitization",
             "grant-to-donation",
             "patrol-to-site",
         }
-        assert flow_ids == expected, f"期望6条数据流，实际: {flow_ids}"
+        assert flow_ids == expected, f"期望7条数据流，实际: {flow_ids}"
 
     def test_flow_descriptions_non_empty(self):
         """验证每条数据流都有业务描述。"""
